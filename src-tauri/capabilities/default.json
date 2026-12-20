@@ -18,6 +18,13 @@
     "deep-link:default",
     "process:default",
     {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "http://*:*" },
+        { "url": "https://*:*" }
+      ]
+    },
+    {
       "identifier": "opener:allow-open-url",
       "allow": [
         { "url": "https://github.com/*" }

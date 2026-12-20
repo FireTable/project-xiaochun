@@ -347,8 +347,43 @@ fn clamp_window_to_monitor(window: WebviewWindow) -> Result<(), String> {
   Ok(())
 }
 
+fn merge_loopback_no_proxy(existing: Option<&str>) -> String {
+  const REQUIRED: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
+  let mut items: Vec<String> = existing
+    .unwrap_or("")
+    .split(',')
+    .map(|s| s.trim())
+    .filter(|s| !s.is_empty())
+    .map(|s| s.to_string())
+    .collect();
+
+  for host in REQUIRED {
+    if !items.iter().any(|item| item.eq_ignore_ascii_case(host)) {
+      items.push(host.to_string());
+    }
+  }
+
+  items.join(",")
+}
+
+/// Ensure loopback addresses (localhost / 127.0.0.1 / ::1) always bypass system proxies
+/// in Rust HTTP clients (e.g. reqwest / tauri-plugin-http). On Windows, `ProxyOverride`
+/// often only contains `<local>`, which hyper-util does not translate to loopback hosts.
+fn ensure_loopback_no_proxy() {
+  let existing = std::env::var("NO_PROXY")
+    .or_else(|_| std::env::var("no_proxy"))
+    .ok();
+  let merged = merge_loopback_no_proxy(existing.as_deref());
+  std::env::set_var("NO_PROXY", &merged);
+  if std::env::var_os("no_proxy").is_some() {
+    std::env::set_var("no_proxy", &merged);
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  ensure_loopback_no_proxy();
+
   let passthrough_state = Arc::new(PassthroughState::default());
   let monitor_state = Arc::clone(&passthrough_state);
   let protocol_state = Arc::new(ProtocolState::default());
@@ -356,6 +391,7 @@ pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_process::init())
     .plugin(tauri_plugin_opener::init())
+    .plugin(tauri_plugin_http::init())
     .manage(passthrough_state)
     .manage(protocol_state)
     // ponytail: 持久化窗口尺寸 / 位置 — 启动时回放, resize/move 自动保存
@@ -602,4 +638,97 @@ pub fn run() {
       }
       let _ = (app_handle, &event);
     });
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::io::{Read, Write};
+  use std::net::TcpListener;
+
+  #[test]
+  fn merge_loopback_no_proxy_adds_required_hosts() {
+    assert_eq!(merge_loopback_no_proxy(None), "localhost,127.0.0.1,::1");
+    assert_eq!(merge_loopback_no_proxy(Some("")), "localhost,127.0.0.1,::1");
+    assert_eq!(
+      merge_loopback_no_proxy(Some("internal.corp, LOCALHOST")),
+      "internal.corp,LOCALHOST,127.0.0.1,::1"
+    );
+    assert_eq!(
+      merge_loopback_no_proxy(Some("localhost,127.0.0.1,::1")),
+      "localhost,127.0.0.1,::1"
+    );
+  }
+
+  #[test]
+  fn default_capability_declares_http_scope_for_local_and_remote_providers() {
+    let raw = include_str!("../capabilities/default.json");
+    let cap: serde_json::Value = serde_json::from_str(raw).expect("valid capabilities/default.json");
+    let perms = cap["permissions"].as_array().expect("permissions array");
+    let http_perm = perms
+      .iter()
+      .find(|p| p.get("identifier").and_then(|v| v.as_str()) == Some("http:default"))
+      .expect("http:default permission present");
+
+    let urls: Vec<&str> = http_perm["allow"]
+      .as_array()
+      .expect("http:default allow array")
+      .iter()
+      .filter_map(|e| e.get("url").and_then(|u| u.as_str()))
+      .collect();
+
+    assert!(urls.contains(&"http://*:*"), "must allow http with arbitrary ports (e.g. :1234)");
+    assert!(urls.contains(&"https://*:*"), "must allow https with arbitrary ports");
+  }
+
+  #[test]
+  fn reqwest_bypasses_proxy_for_loopback_and_reads_no_cors_lmstudio_models() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+
+    let body = r#"{"data":[{"id":"ornith-1.5-9b-mtp","object":"model","owned_by":"organization_owner"},{"id":"openai/gpt-oss-20b","object":"model","owned_by":"organization_owner"}],"object":"list"}"#;
+    let body_owned = body.to_string();
+
+    let server = thread::spawn(move || {
+      if let Ok((mut stream, _)) = listener.accept() {
+        let mut req_buf = [0u8; 2048];
+        let _ = stream.read(&mut req_buf);
+        // Deliberately omit Access-Control-Allow-Origin to reproduce LM Studio default settings
+        let resp = format!(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+          body_owned.len(),
+          body_owned
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+      }
+    });
+
+    let result: serde_json::Value = tauri::async_runtime::block_on(async {
+      // Configure an intentionally unreachable proxy + our merged NO_PROXY list
+      // to verify loopback LM Studio traffic bypasses proxies.
+      let proxy = tauri_plugin_http::reqwest::Proxy::all("http://127.0.0.1:1")
+        .unwrap()
+        .no_proxy(tauri_plugin_http::reqwest::NoProxy::from_string(
+          &merge_loopback_no_proxy(None),
+        ));
+      let client = tauri_plugin_http::reqwest::Client::builder()
+        .proxy(proxy)
+        .build()
+        .unwrap();
+      let resp = client
+        .get(format!("http://127.0.0.1:{}/v1/models", addr.port()))
+        .send()
+        .await
+        .expect("loopback request should bypass proxy and succeed without CORS headers");
+      assert_eq!(resp.status().as_u16(), 200);
+      let text = resp.text().await.expect("read LM Studio body");
+      serde_json::from_str(&text).expect("parse LM Studio JSON")
+    });
+
+    let _ = server.join();
+    let models = result["data"].as_array().expect("data array");
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0]["id"], "ornith-1.5-9b-mtp");
+  }
 }

@@ -84,23 +84,35 @@ export interface ProbeMiss {
 
 export type ProbeResult = ProbeHit | ProbeMiss;
 
+const PROBE_TEMPLATE_TIMEOUT_MS = 3500;
+
 /** 一键探测所有已知服务模板，只读 GET /models，失败/超时都计入。可传入指定模态模板。 */
 export async function probeAllKnownTemplates(
   apiKey = '',
   templates: ProviderTemplate[] = KNOWN_LLM_TEMPLATES,
+  timeoutMs = PROBE_TEMPLATE_TIMEOUT_MS,
 ): Promise<ProbeResult[]> {
   return Promise.all(
     templates.map(async (tpl): Promise<ProbeResult> => {
       const start = performance.now();
-      const res = await Promise.race([
-        probeProvider(tpl.defaultBaseURL, apiKey),
-        new Promise<{ ok: false; models: never[]; error: string }>((resolve) =>
-          setTimeout(() => resolve({ ok: false, models: [] as never[], error: 'timeout' }), 1500),
-        ),
-      ]);
-      const ms = Math.round(performance.now() - start);
-      if (res.ok) return { template: tpl, ok: true, models: res.models, ms };
-      return { template: tpl, ok: false, error: res.error ?? 'unknown', ms };
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const res = await Promise.race([
+          probeProvider(tpl.defaultBaseURL, apiKey, { signal: controller.signal }),
+          new Promise<{ ok: false; models: never[]; error: string }>((resolve) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              resolve({ ok: false, models: [] as never[], error: 'timeout' });
+            }, timeoutMs);
+          }),
+        ]);
+        const ms = Math.round(performance.now() - start);
+        if (res.ok) return { template: tpl, ok: true, models: res.models, ms };
+        return { template: tpl, ok: false, error: res.error ?? 'unknown', ms };
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     }),
   );
 }

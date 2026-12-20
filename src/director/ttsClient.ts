@@ -9,6 +9,7 @@
 
 import { readActiveTtsMode, type ActiveTtsMode } from '../llm/activeAudioModes';
 import { getProviderDecrypted } from '../llm/customProvider/store';
+import { providerFetch } from '../llm/customProvider/httpFetch';
 
 export interface TTSRequestOptions {
   text: string;
@@ -61,7 +62,7 @@ export async function requestTTSAudio(
 
         const voice = profile.voice?.trim() || opts.voice || 'alloy';
 
-        res = await fetch(url, {
+        res = await providerFetch(url, {
           method: 'POST',
           headers,
           body: JSON.stringify({

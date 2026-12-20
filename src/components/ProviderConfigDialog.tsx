@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Server,
@@ -101,6 +101,8 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
   >(null);
   const [saving, setSaving] = useState(false);
   const [inEditMode, setInEditMode] = useState(false);
+  const testSeqRef = useRef(0);
+  const testAbortRef = useRef<AbortController | null>(null);
 
   const getCurrentTemplates = (): ProviderTemplate[] => {
     switch (activeTab) {
@@ -143,11 +145,29 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
   const inEdit = inEditMode;
 
   useEffect(() => {
-    if (!inEditMode) return;
+    if (!open || !inEditMode) {
+      testSeqRef.current += 1;
+      testAbortRef.current?.abort();
+      testAbortRef.current = null;
+      return;
+    }
     if (!form.baseURL.trim()) return;
-    void handleTest();
+    const timer = setTimeout(() => {
+      void handleTest();
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inEditMode, form.baseURL]);
+  }, [open, inEditMode, form.baseURL]);
+
+  useEffect(() => {
+    return () => {
+      testSeqRef.current += 1;
+      testAbortRef.current?.abort();
+      testAbortRef.current = null;
+    };
+  }, []);
 
   const runProbe = async (tab: ProviderType) => {
     setAutoBusy(true);
@@ -199,6 +219,9 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
   };
 
   const handleBack = () => {
+    testSeqRef.current += 1;
+    testAbortRef.current?.abort();
+    testAbortRef.current = null;
     setForm({ ...EMPTY_FORM, type: activeTab });
     setInEditMode(false);
     setError(null);
@@ -208,14 +231,22 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
   };
 
   const handleTest = async () => {
-    if (!form.baseURL.trim()) return;
+    const targetBaseURL = form.baseURL.trim();
+    if (!targetBaseURL) return;
+    const seq = ++testSeqRef.current;
+    testAbortRef.current?.abort();
+    const controller = new AbortController();
+    testAbortRef.current = controller;
+
     setTesting(true);
     setTestResult(null);
     const start = performance.now();
     try {
       let key = form.apiKey;
       if (!key && form.id) key = (await getDecryptedApiKey(form.id)) ?? '';
-      const res = await probeProvider(form.baseURL, key);
+      if (seq !== testSeqRef.current) return;
+      const res = await probeProvider(targetBaseURL, key, { signal: controller.signal });
+      if (seq !== testSeqRef.current) return;
       const ms = Math.round(performance.now() - start);
       if (res.ok) {
         setTestResult({ ok: true, models: res.models, ms });
@@ -228,13 +259,16 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
         setTestResult({ ok: false, error: res.error ?? 'failed', ms });
       }
     } catch (err) {
+      if (seq !== testSeqRef.current) return;
       setTestResult({
         ok: false,
         error: String((err as Error)?.message ?? err),
         ms: Math.round(performance.now() - start),
       });
     } finally {
-      setTesting(false);
+      if (seq === testSeqRef.current) {
+        setTesting(false);
+      }
     }
   };
 
@@ -529,12 +563,11 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
                         <button
                           key={tpl.id}
                           type="button"
-                          onClick={() => applyTemplate(tpl)}
-                          disabled={!reachable && !probing}
+                          onClick={() => applyTemplate(tpl, probe?.ok ? probe.models : [])}
                           className={`relative rounded-xl border py-2 pl-2.5 pr-7 text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
                             reachable
                               ? 'border-white/10 bg-white/[0.04] hover:bg-white/[0.10] active:bg-white/[0.16]'
-                              : 'border-white/[0.06] bg-white/[0.02] opacity-50 cursor-not-allowed'
+                              : 'border-white/[0.06] bg-white/[0.02] opacity-70 hover:opacity-100 hover:bg-white/[0.06]'
                           }`}
                         >
                           <div className="text-white text-sm font-medium truncate">{label}</div>

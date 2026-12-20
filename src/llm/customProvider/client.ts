@@ -7,6 +7,7 @@
  */
 
 import type { ChatMessage, ProviderProfile } from './types';
+import { providerFetch } from './httpFetch';
 
 export interface CompletionOptions {
   model: string;
@@ -24,16 +25,21 @@ export interface CompletionChunk {
 }
 
 /** 调用 baseURL + apiKey 探测可达性 + 拉模型列表(`GET /v1/models`)。 */
-export async function probeProvider(baseURL: string, apiKey: string): Promise<{
+export async function probeProvider(
+  baseURL: string,
+  apiKey: string,
+  opts?: { signal?: AbortSignal },
+): Promise<{
   ok: boolean;
   models: string[];
   error?: string;
 }> {
   try {
     const url = `${baseURL.replace(/\/+$/, '')}/models`;
-    const resp = await fetch(url, {
+    const resp = await providerFetch(url, {
       method: 'GET',
       headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+      signal: opts?.signal,
     });
     if (!resp.ok) {
       return { ok: false, models: [], error: `HTTP ${resp.status}` };
@@ -56,7 +62,7 @@ export async function completeOnce(
   opts: CompletionOptions,
 ): Promise<string> {
   const url = `${profile.baseURL.replace(/\/+$/, '')}/chat/completions`;
-  const resp = await fetch(url, {
+  const resp = await providerFetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -89,7 +95,7 @@ export async function* streamCompletion(
   opts: CompletionOptions,
 ): AsyncGenerator<CompletionChunk, void, void> {
   const url = `${profile.baseURL.replace(/\/+$/, '')}/chat/completions`;
-  const resp = await fetch(url, {
+  const resp = await providerFetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
