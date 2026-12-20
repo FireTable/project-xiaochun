@@ -91,17 +91,33 @@ export async function probeAllKnownTemplates(
   apiKey = '',
   templates: ProviderTemplate[] = KNOWN_LLM_TEMPLATES,
   timeoutMs = PROBE_TEMPLATE_TIMEOUT_MS,
+  opts?: { signal?: AbortSignal },
 ): Promise<ProbeResult[]> {
+  const externalSignal = opts?.signal;
   return Promise.all(
     templates.map(async (tpl): Promise<ProbeResult> => {
       const start = performance.now();
       const controller = new AbortController();
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal?.aborted) {
+        controller.abort();
+      } else {
+        externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let onRaceAbort: (() => void) | undefined;
       try {
         const res = await Promise.race([
           probeProvider(tpl.defaultBaseURL, apiKey, { signal: controller.signal }),
           new Promise<{ ok: false; models: never[]; error: string }>((resolve) => {
+            if (controller.signal.aborted) {
+              resolve({ ok: false, models: [] as never[], error: 'aborted' });
+              return;
+            }
+            onRaceAbort = () => resolve({ ok: false, models: [] as never[], error: 'aborted' });
+            controller.signal.addEventListener('abort', onRaceAbort, { once: true });
             timer = setTimeout(() => {
+              controller.signal.removeEventListener('abort', onRaceAbort!);
               controller.abort();
               resolve({ ok: false, models: [] as never[], error: 'timeout' });
             }, timeoutMs);
@@ -112,6 +128,8 @@ export async function probeAllKnownTemplates(
         return { template: tpl, ok: false, error: res.error ?? 'unknown', ms };
       } finally {
         if (timer !== undefined) clearTimeout(timer);
+        if (onRaceAbort) controller.signal.removeEventListener('abort', onRaceAbort);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
       }
     }),
   );

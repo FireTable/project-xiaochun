@@ -366,18 +366,31 @@ fn merge_loopback_no_proxy(existing: Option<&str>) -> String {
   items.join(",")
 }
 
+fn resolve_existing_no_proxy<'a>(
+  upper: Option<&'a str>,
+  lower: Option<&'a str>,
+) -> Option<&'a str> {
+  upper
+    .filter(|s| !s.trim().is_empty())
+    .or_else(|| lower.filter(|s| !s.trim().is_empty()))
+}
+
 /// Ensure loopback addresses (localhost / 127.0.0.1 / ::1) always bypass system proxies
 /// in Rust HTTP clients (e.g. reqwest / tauri-plugin-http). On Windows, `ProxyOverride`
 /// often only contains `<local>`, which hyper-util does not translate to loopback hosts.
 fn ensure_loopback_no_proxy() {
-  let existing = std::env::var("NO_PROXY")
-    .or_else(|_| std::env::var("no_proxy"))
-    .ok();
-  let merged = merge_loopback_no_proxy(existing.as_deref());
+  let upper = std::env::var("NO_PROXY").ok();
+  let lower = std::env::var("no_proxy").ok();
+  let existing = resolve_existing_no_proxy(upper.as_deref(), lower.as_deref());
+  let merged = merge_loopback_no_proxy(existing);
   std::env::set_var("NO_PROXY", &merged);
-  if std::env::var_os("no_proxy").is_some() {
+  if lower.is_some() {
     std::env::set_var("no_proxy", &merged);
   }
+}
+
+fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
+  tauri::generate_context!()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -623,7 +636,7 @@ pub fn run() {
 
       Ok(())
     })
-    .build(tauri::generate_context!())
+    .build(app_context())
     .expect("error while building tauri application")
     .run(|app_handle, event| {
       #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -657,6 +670,14 @@ mod tests {
     assert_eq!(
       merge_loopback_no_proxy(Some("localhost,127.0.0.1,::1")),
       "localhost,127.0.0.1,::1"
+    );
+    assert_eq!(
+      resolve_existing_no_proxy(Some("  "), Some("internal.corp")),
+      Some("internal.corp")
+    );
+    assert_eq!(
+      resolve_existing_no_proxy(Some("upper.corp"), Some("lower.corp")),
+      Some("upper.corp")
     );
   }
 
@@ -730,5 +751,159 @@ mod tests {
     let models = result["data"].as_array().expect("data array");
     assert_eq!(models.len(), 2);
     assert_eq!(models[0]["id"], "ornith-1.5-9b-mtp");
+  }
+
+  fn invoke_http_fetch(
+    webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    origin_url: &str,
+    target_url: &str,
+    headers: Vec<(&str, &str)>,
+  ) -> Result<u32, serde_json::Value> {
+    let body = serde_json::json!({
+      "clientConfig": {
+        "method": "GET",
+        "url": target_url,
+        "headers": headers,
+        "data": null,
+        "maxRedirections": null,
+        "connectTimeout": null,
+        "proxy": null,
+        "danger": null
+      }
+    });
+    tauri::test::get_ipc_response(
+      webview,
+      tauri::webview::InvokeRequest {
+        cmd: "plugin:http|fetch".into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: origin_url.parse().unwrap(),
+        body: tauri::ipc::InvokeBody::Json(body),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+      },
+    )
+    .map(|b| b.deserialize::<u32>().unwrap())
+  }
+
+  #[test]
+  fn live_tauri_http_plugin_ipc_scope_and_origin_probe() {
+    ensure_loopback_no_proxy();
+    let app = tauri::test::mock_builder()
+      .plugin(tauri_plugin_http::init())
+      .build(app_context())
+      .expect("build mock tauri app with real capabilities/default.json");
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+      .build()
+      .expect("create main webview");
+
+    let origin_url = if cfg!(any(windows, target_os = "android")) {
+      "http://tauri.localhost"
+    } else {
+      "tauri://localhost"
+    };
+
+    // 1. Test scope matching for all critical URLs (plugin:http|fetch validates scope synchronously before returning rid)
+    let allowed_urls = [
+      "http://localhost:1234/v1/models",
+      "http://127.0.0.1:1234/v1/models",
+      "http://[::1]:1234/v1/models",
+      "http://localhost/v1/models",
+      "https://api.openai.com/v1/models",
+      "https://api.openai.com:443/v1/models",
+      "https://api.siliconflow.cn/v1/audio/speech",
+    ];
+    for url in allowed_urls {
+      let res = invoke_http_fetch(&webview, origin_url, url, vec![]);
+      assert!(
+        res.is_ok(),
+        "URL should be allowed by capabilities/default.json: {url}, got err: {res:?}"
+      );
+    }
+
+    // Non-http(s) scheme must be rejected
+    let denied = invoke_http_fetch(&webview, origin_url, "file:///etc/passwd", vec![]);
+    assert!(denied.is_err(), "file:// URL must be denied");
+
+    // 2. Live end-to-end IPC round-trip (fetch -> fetch_send -> fetch_read_body) to a real local server
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let captured_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_req_clone = std::sync::Arc::clone(&captured_req);
+    let body_owned = r#"{"data":[{"id":"ornith-1.5-9b-mtp","object":"model"}],"object":"list"}"#.to_string();
+
+    let server = thread::spawn(move || {
+      if let Ok((mut stream, _)) = listener.accept() {
+        let mut req_buf = [0u8; 4096];
+        let n = stream.read(&mut req_buf).unwrap_or(0);
+        *captured_req_clone.lock().unwrap() = String::from_utf8_lossy(&req_buf[..n]).to_string();
+        let resp = format!(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+          body_owned.len(),
+          body_owned
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+      }
+    });
+
+    let target = format!("http://127.0.0.1:{}/v1/models", addr.port());
+    let rid = invoke_http_fetch(&webview, origin_url, &target, vec![("origin", "")])
+      .expect("plugin:http|fetch should allow loopback custom port");
+
+    let send_resp = tauri::test::get_ipc_response(
+      &webview,
+      tauri::webview::InvokeRequest {
+        cmd: "plugin:http|fetch_send".into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: origin_url.parse().unwrap(),
+        body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "rid": rid })),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+      },
+    )
+    .expect("plugin:http|fetch_send should succeed")
+    .deserialize::<serde_json::Value>()
+    .unwrap();
+
+    assert_eq!(send_resp["status"], 200);
+    let response_rid = send_resp["rid"].as_u64().unwrap() as u32;
+
+    let mut full_body = Vec::new();
+    loop {
+      let chunk_resp = tauri::test::get_ipc_response(
+        &webview,
+        tauri::webview::InvokeRequest {
+          cmd: "plugin:http|fetch_read_body".into(),
+          callback: tauri::ipc::CallbackFn(0),
+          error: tauri::ipc::CallbackFn(1),
+          url: origin_url.parse().unwrap(),
+          body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "rid": response_rid })),
+          headers: Default::default(),
+          invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        },
+      )
+      .expect("plugin:http|fetch_read_body should succeed");
+      let bytes = match chunk_resp {
+        tauri::ipc::InvokeResponseBody::Raw(b) => b,
+        tauri::ipc::InvokeResponseBody::Json(s) => panic!("unexpected json body: {s}"),
+      };
+      let last = *bytes.last().unwrap();
+      if last == 1 {
+        break;
+      }
+      full_body.extend_from_slice(&bytes[..bytes.len() - 1]);
+    }
+
+    let _ = server.join();
+    let parsed: serde_json::Value = serde_json::from_slice(&full_body).expect("valid JSON");
+    assert_eq!(parsed["data"][0]["id"], "ornith-1.5-9b-mtp");
+
+    let raw_req = captured_req.lock().unwrap().to_lowercase();
+    assert!(
+      !raw_req.contains("\r\norigin:"),
+      "Request must NOT send an Origin header (would trigger 403 on Ollama / strict local servers on Windows http://tauri.localhost). Captured request:\n{raw_req}"
+    );
   }
 }

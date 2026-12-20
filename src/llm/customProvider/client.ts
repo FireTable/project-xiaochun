@@ -46,9 +46,19 @@ export async function probeProvider(
     }
     const data = await resp.json();
     const ids = Array.isArray(data?.data)
-      ? data.data.map((m: any) => String(m.id)).filter(Boolean)
+      ? data.data
+          .map((m: any) => (m?.id != null ? String(m.id).trim() : ''))
+          .filter(Boolean)
       : Array.isArray(data)
-        ? data.map((m: any) => String(m.id ?? m)).filter(Boolean)
+        ? data
+            .map((m: any) =>
+              typeof m === 'string'
+                ? m.trim()
+                : m?.id != null
+                  ? String(m.id).trim()
+                  : '',
+            )
+            .filter(Boolean)
         : [];
     return { ok: true, models: ids };
   } catch (err) {

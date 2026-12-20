@@ -103,6 +103,9 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
   const [inEditMode, setInEditMode] = useState(false);
   const testSeqRef = useRef(0);
   const testAbortRef = useRef<AbortController | null>(null);
+  const probeSeqRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const modelTouchedRef = useRef(false);
 
   const getCurrentTemplates = (): ProviderTemplate[] => {
     switch (activeTab) {
@@ -138,7 +141,13 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
       setTesting(false);
       setSaving(false);
       setConfirmingDeleteId(null);
+      modelTouchedRef.current = false;
       void runProbe(activeTab);
+    } else {
+      probeSeqRef.current += 1;
+      probeAbortRef.current?.abort();
+      probeAbortRef.current = null;
+      setAutoBusy(false);
     }
   }, [open, activeTab]);
 
@@ -151,7 +160,14 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
       testAbortRef.current = null;
       return;
     }
-    if (!form.baseURL.trim()) return;
+    if (!form.baseURL.trim()) {
+      testSeqRef.current += 1;
+      testAbortRef.current?.abort();
+      testAbortRef.current = null;
+      setTesting(false);
+      setTestResult(null);
+      return;
+    }
     const timer = setTimeout(() => {
       void handleTest();
     }, 350);
@@ -166,10 +182,18 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
       testSeqRef.current += 1;
       testAbortRef.current?.abort();
       testAbortRef.current = null;
+      probeSeqRef.current += 1;
+      probeAbortRef.current?.abort();
+      probeAbortRef.current = null;
     };
   }, []);
 
   const runProbe = async (tab: ProviderType) => {
+    const seq = ++probeSeqRef.current;
+    probeAbortRef.current?.abort();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+
     setAutoBusy(true);
     setProbeResults([]);
     try {
@@ -179,16 +203,22 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
           : tab === 'tts'
             ? KNOWN_TTS_TEMPLATES
             : KNOWN_LLM_TEMPLATES;
-      const results = await probeAllKnownTemplates('', templates);
+      const results = await probeAllKnownTemplates('', templates, undefined, {
+        signal: controller.signal,
+      });
+      if (seq !== probeSeqRef.current) return;
       setProbeResults(results);
     } finally {
-      setAutoBusy(false);
+      if (seq === probeSeqRef.current) {
+        setAutoBusy(false);
+      }
     }
   };
 
   const probeById = (id: string) => probeResults.find((r) => r.template.id === id);
 
   const applyTemplate = (tpl: ProviderTemplate, availableModels: string[] = []) => {
+    modelTouchedRef.current = false;
     setForm({
       id: undefined,
       type: activeTab,
@@ -204,6 +234,7 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
   };
 
   const handleEdit = (p: ProviderProfile) => {
+    modelTouchedRef.current = true;
     setForm({
       id: p.id,
       type: p.type ?? activeTab,
@@ -250,11 +281,17 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
       const ms = Math.round(performance.now() - start);
       if (res.ok) {
         setTestResult({ ok: true, models: res.models, ms });
-        setForm((f) => ({
-          ...f,
-          availableModels: res.models,
-          model: f.model.trim() ? f.model : res.models[0] ?? f.model,
-        }));
+        setForm((f) => {
+          const shouldAutoPickModel =
+            res.models.length > 0 &&
+            (!f.model.trim() ||
+              (!f.id && !modelTouchedRef.current && !res.models.includes(f.model)));
+          return {
+            ...f,
+            availableModels: res.models,
+            model: shouldAutoPickModel ? res.models[0] : f.model,
+          };
+        });
       } else {
         setTestResult({ ok: false, error: res.error ?? 'failed', ms });
       }
@@ -669,7 +706,10 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
                   <Field
                     label={t('providerConfig.fieldModel')}
                     value={form.model}
-                    onChange={(v) => setForm((f) => ({ ...f, model: v }))}
+                    onChange={(v) => {
+                      modelTouchedRef.current = true;
+                      setForm((f) => ({ ...f, model: v }));
+                    }}
                     placeholder={
                       activeTab === 'stt'
                         ? 'whisper-large-v3-turbo / asr-1.0'
@@ -686,7 +726,10 @@ export const ProviderConfigDialog: React.FC<ProviderConfigDialogProps> = ({
                         <button
                           key={m}
                           type="button"
-                          onClick={() => setForm((f) => ({ ...f, model: m }))}
+                          onClick={() => {
+                            modelTouchedRef.current = true;
+                            setForm((f) => ({ ...f, model: m }));
+                          }}
                           className={`px-2 py-0.5 rounded text-xs font-mono border transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
                             form.model === m
                               ? 'bg-brand-500/25 border-brand-400/60 text-brand-100'

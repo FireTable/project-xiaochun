@@ -90,13 +90,16 @@ describe('customProvider httpFetch & client', () => {
         'http://localhost:1234/v1/models',
         expect.objectContaining({ method: 'GET' }),
       );
+      const passedHeaders = new Headers(tauriFetchMock.mock.calls[0][1]?.headers);
+      expect(passedHeaders.has('origin')).toBe(true);
+      expect(passedHeaders.get('origin')).toBe('');
       expect(res.ok).toBe(true);
       expect(res.models).toHaveLength(14);
       expect(res.models[0]).toBe('ornith-1.5-9b-mtp');
       expect(res.models[13]).toBe('openai/gpt-oss-20b');
     });
 
-    it('uses globalThis.fetch in Web browser environment', async () => {
+    it('uses globalThis.fetch in Web browser environment without injecting Origin header', async () => {
       (globalThis as any).window = {};
       const browserFetchSpy = vi
         .spyOn(globalThis, 'fetch')
@@ -109,6 +112,7 @@ describe('customProvider httpFetch & client', () => {
         'http://localhost:1234/v1/models',
         expect.objectContaining({ method: 'GET' }),
       );
+      expect(browserFetchSpy.mock.calls[0][1]?.headers).toBeUndefined();
       expect(res.ok).toBe(true);
       expect(res.models).toHaveLength(14);
     });
@@ -206,6 +210,54 @@ describe('customProvider httpFetch & client', () => {
 
       const res = await probeProvider('https://api.openai.com/v1', '');
       expect(res).toEqual({ ok: false, models: [], error: 'HTTP 401' });
+    });
+
+    it('filters out malformed model entries lacking an id', async () => {
+      (globalThis as any).window = { __TAURI_INTERNALS__: {} };
+      tauriFetchMock.mockResolvedValueOnce(
+        makeJsonResponse({
+          data: [{ id: 'valid-model' }, {}, { id: null }, { id: '  ' }, { id: 'second-model' }],
+        }),
+      );
+
+      const res = await probeProvider('http://localhost:1234/v1', '');
+      expect(res).toEqual({ ok: true, models: ['valid-model', 'second-model'] });
+    });
+
+    it('propagates external AbortSignal to abort all in-flight template probes immediately', async () => {
+      (globalThis as any).window = { __TAURI_INTERNALS__: {} };
+      const signals: AbortSignal[] = [];
+      let started = 0;
+      let markAllStarted!: () => void;
+      const allStarted = new Promise<void>((r) => {
+        markAllStarted = r;
+      });
+      tauriFetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+        const sig = init?.signal;
+        if (sig) signals.push(sig);
+        started += 1;
+        if (started === 2) markAllStarted();
+        return new Promise((_resolve, reject) => {
+          if (sig?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          sig?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      });
+
+      const external = new AbortController();
+      const pending = probeAllKnownTemplates('', KNOWN_LLM_TEMPLATES.slice(0, 2), 5000, {
+        signal: external.signal,
+      });
+      await allStarted;
+      external.abort();
+
+      const results = await pending;
+      expect(results).toHaveLength(2);
+      expect(results.every((r) => !r.ok)).toBe(true);
+      expect(signals).toHaveLength(2);
+      expect(signals.every((s) => s.aborted)).toBe(true);
     });
   });
 

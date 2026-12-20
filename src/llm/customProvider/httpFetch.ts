@@ -30,12 +30,23 @@ export function toIpv4LoopbackFallback(url: string): string | null {
 
 let tauriFetchPromise: Promise<FetchLike | null> | null = null;
 
+function withTauriStrippedOrigin(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers);
+  // tauri-plugin-http (with `unsafe-headers`) removes the auto-injected WebView Origin header
+  // when `Origin: ""` is passed, preventing 403 rejections on strict local servers like Ollama
+  // (whose default OLLAMA_ORIGINS does not include Windows Tauri's `http://tauri.localhost`).
+  if (!headers.has('origin')) {
+    headers.set('Origin', '');
+  }
+  return { ...init, headers };
+}
+
 function loadTauriFetch(): Promise<FetchLike | null> {
   if (!tauriFetchPromise) {
     tauriFetchPromise = import('@tauri-apps/plugin-http')
       .then((mod) =>
         typeof mod?.fetch === 'function'
-          ? ((input: string, init?: RequestInit) => mod.fetch(input, init))
+          ? ((input: string, init?: RequestInit) => mod.fetch(input, withTauriStrippedOrigin(init)))
           : null,
       )
       .catch((err) => {
@@ -55,7 +66,13 @@ async function resolveFetch(): Promise<FetchLike> {
 }
 
 export async function providerFetch(url: string, init?: RequestInit): Promise<Response> {
+  if (init?.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   const doFetch = await resolveFetch();
+  if (init?.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   try {
     return await doFetch(url, init);
   } catch (err) {
