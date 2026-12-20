@@ -1,9 +1,9 @@
 cask "project-xiaochun" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.2.17"
-  sha256 arm:   "c78ab8aa1853897b037fc7b47c96bedcae114852ca02cba4a1d34d6a0274844c",
-         intel: "89c1bc0f47766ea1beab6d248b5592dcdcacbbcae5148a4646da0387e2dbebbc"
+  version "0.2.18"
+  sha256 arm:   "2bf51441440f0891de67d768d6bef4f50dbafe594717459626d156b36dee3c86",
+         intel: "cdfedf1e3eec268d7753eba32fee7b27ea46c1fe087484a7db0a6893b9102b4e"
 
   url "https://github.com/FireTable/project-xiaochun/releases/download/v#{version}/Project.XiaoChun_#{version}_#{arch}.dmg"
   name "Project XiaoChun"
