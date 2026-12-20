@@ -16,7 +16,7 @@
  */
 import { createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { CSSProperties, ForwardedRef, ReactElement } from 'react';
-import { createXiaochun, defaultHeightCss, defaultWidthCss } from './client';
+import { createXiaochun, defaultHeightCss, defaultWidthCss } from './client.js';
 import type {
   XiaochunAudioOptions,
   XiaochunAudioSource,
@@ -24,9 +24,9 @@ import type {
   XiaochunEvents,
   XiaochunInstance,
   XiaochunOptions,
-} from './client';
-import { isXcId } from './protocol';
-import type { XcConfig, XcExpressionPayload, XcMotionPayload, XcOutfitInfo, XcPrefetchedPayload, XcSceneInfo, XcStatePayload } from './protocol';
+} from './client.js';
+import { isXcId } from './protocol.js';
+import type { XcConfig, XcExpressionPayload, XcMotionPayload, XcOutfitInfo, XcPrefetchedPayload, XcSceneInfo, XcStatePayload } from './protocol.js';
 
 /** 事件回调 (全部可选)。引用变化不会重建实例 (内部用 ref 持有最新值)。 */
 export interface XiaochunCallbacks {
@@ -313,4 +313,4 @@ function XiaochunInner(props: XiaochunProps, ref: ForwardedRef<XiaochunHandle>):
 export const Xiaochun = forwardRef<XiaochunHandle, XiaochunProps>(XiaochunInner);
 Xiaochun.displayName = 'Xiaochun';
 
-export type { XiaochunOptions, XiaochunInstance, XiaochunAudioOptions, XiaochunAudioSource, XiaochunAudioStream } from './client';
+export type { XiaochunOptions, XiaochunInstance, XiaochunAudioOptions, XiaochunAudioSource, XiaochunAudioStream } from './client.js';

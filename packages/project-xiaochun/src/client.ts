@@ -46,13 +46,13 @@ import {
   type XcUiAutoHide,
   type XcUiPart,
   type XcUtterancePayload,
-} from './protocol';
+} from './protocol.js';
 import {
   DEFAULT_RESIZE_LIMITS, GestureGate, fitBox, moveBox, normalizeResizable, parseGesturePayload, resizeBox,
   type Box, type ResizeLimits, type Viewport, type XiaochunResizeLimits,
-} from './gesture-box';
+} from './gesture-box.js';
 
-export type { XiaochunResizeLimits } from './gesture-box';
+export type { XiaochunResizeLimits } from './gesture-box.js';
 export type XiaochunPosition = 'inline' | 'bottom-right' | 'bottom-left';
 /** lazy: false=立即创建; true/'idle'=进入视口且空闲后创建; 'click'=仅点击占位或调用 API 时创建。 */
 export type XiaochunLazy = boolean | 'idle' | 'click';

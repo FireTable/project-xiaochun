@@ -8,8 +8,8 @@
  * 想连标签都不写: 给 script 加 `data-auto`, 并可用 data-* 传 element 同名属性:
  *   <script src=".../loader.global.js" data-auto data-position="bottom-right" data-size="280" data-lang="zh-CN" defer></script>
  */
-import { defineXiaochunElement } from './avatar-element';
-export * from './index';
+import { defineXiaochunElement } from './avatar-element.js';
+export * from './index.js';
 
 defineXiaochunElement();
 

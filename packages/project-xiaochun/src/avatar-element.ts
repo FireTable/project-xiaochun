@@ -32,9 +32,9 @@ import {
   type XiaochunLazy,
   type XiaochunPosition,
   type XiaochunResizeLimits,
-} from './client';
-import { isXcId, parseXcUiAutoHide } from './protocol';
-import type { XcCamera, XcUiPart, XcExpressionPayload, XcHeavyMode, XcLang, XcMotionPayload, XcOutfitInfo, XcPrefetchedPayload, XcSceneInfo } from './protocol';
+} from './client.js';
+import { isXcId, parseXcUiAutoHide } from './protocol.js';
+import type { XcCamera, XcUiPart, XcExpressionPayload, XcHeavyMode, XcLang, XcMotionPayload, XcOutfitInfo, XcPrefetchedPayload, XcSceneInfo } from './protocol.js';
 
 const OBSERVED = [
   'src', 'outfit', 'scene', 'model', 'lang', 'mic', 'transparent', 'draggable', 'resizable', 'min-size', 'max-size', 'border-radius', 'position', 'size', 'lazy',

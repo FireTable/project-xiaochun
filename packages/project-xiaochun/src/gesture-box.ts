@@ -5,7 +5,7 @@
  * 位置 / 尺寸全部在这里按"当前视口 + 最小 / 最大尺寸"夹紧, iframe 说多少就移多少是不可能的。
  * 计算一律用 start 时的盒子 + 累计位移 (totalDx / totalDy), 不累加增量: 丢包 / 夹紧都不会让结果漂移。
  */
-import type { XcGestureCorner } from './protocol';
+import type { XcGestureCorner } from './protocol.js';
 
 export interface Box { left: number; top: number; width: number; height: number }
 export interface Viewport { width: number; height: number }
